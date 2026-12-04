@@ -25,7 +25,7 @@
  *   120000 = 2 minutes (final behavior)
  *    30000 = 30 seconds (for demo)
  */
-uint32_t g_cooldown_ms = 1000;
+uint32_t g_cooldown_ms = 10000;
 
 typedef enum {
     LOCK_STATE_LOCKED = 0,

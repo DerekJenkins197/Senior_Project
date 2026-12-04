@@ -20,9 +20,6 @@
 #define STEP_PERIOD_MS       5       // 200 Hz half-step (~1.75 s for 90 deg)
 #define STEP_PULSE_WIDTH_MS  1       // 1 ms high pulse (SAA1042 only needs >= 10 us)
 
-#define STEP_PERIOD_MS      100
-#define STEP_PULSE_WIDTH_MS 10
-
 void stepper_init(void);
 void stepper_set_direction(uint8_t clockwise);
 void stepper_unlock(void);          // move to +90 deg
