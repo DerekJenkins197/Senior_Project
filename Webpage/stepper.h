@@ -11,10 +11,14 @@
  * Half-step mode (40 steps/rev) -> 10 steps for 90 deg.
  * Full-step mode (20 steps/rev) ->  5 steps for 90 deg.
  */
-#define STEPS_PER_REV       20
-#define HALF_STEP           1
-#define STEPPER_TRIGGER_CW  1       // 1 = CW, 0 = CCW
-#define STEPPER_90_DEG_STEPS ((STEPS_PER_REV * (HALF_STEP ? 2 : 1)) / 4)
+#define STEPS_PER_REV        20
+#define HALF_STEP            1       // 1 if SAA1042 Pin 8 is HIGH, 0 if LOW
+#define GEAR_RATIO           35
+#define STEPPER_TRIGGER_CW   1
+#define STEPPER_90_DEG_STEPS ((STEPS_PER_REV * (HALF_STEP ? 2 : 1) * GEAR_RATIO) / 4)
+
+#define STEP_PERIOD_MS       5       // 200 Hz half-step (~1.75 s for 90 deg)
+#define STEP_PULSE_WIDTH_MS  1       // 1 ms high pulse (SAA1042 only needs >= 10 us)
 
 #define STEP_PERIOD_MS      100
 #define STEP_PULSE_WIDTH_MS 10
