@@ -2,6 +2,7 @@
 #define __RFID_H
  
 #include <stdint.h>
+#include <stdbool.h>
  
 /* RDM6300 125 kHz RFID reader, UART output only (9600 8N1).
  *   Module TX  -> 2k series resistor -> GP1 (pin 2, UART0 RX)
@@ -16,7 +17,7 @@
  * USB serial is the debug console (UART0 belongs to the reader).
  */
 #define RFID_UART           uart0
-#define RFID_RX_PIN         1
+#define RFID_RX_PIN         17
 #define RFID_BAUD           9600
  
 #define RFID_DATA_LEN       10      // ASCII hex chars of tag data in a frame
@@ -31,6 +32,7 @@
  
 void rfid_init(void);
 void rfid_poll(void);               // call often (every few ms) from the main loop
+bool rfid_valid_tag_present(void);
  
 #endif /* __RFID_H */
  

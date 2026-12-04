@@ -1,31 +1,29 @@
 #ifndef __STEPPER_H
 #define __STEPPER_H
- 
+
+#include <stdbool.h>
 #include <stdint.h>
- 
-/* SAA1042 stepper driver connections (Pico W)
- *   GP22 (pin 29) -> Pin 7  (Clock)   one pulse per step
- *   GP21 (pin 27) -> Pin 10 (CW/CCW)
- *   GND  (pin 28) -> Pin 9  (Gnd, must be shared with the driver)
- */
+
 #define STEPPER_CLOCK_PIN   22
 #define STEPPER_DIR_PIN     21
- 
-/* Abovehill 8mm micro stepper: 18 degrees per full step (20 steps/rev).
- * HALF_STEP must match the wiring of SAA1042 pin 8 (high = half step).
+
+/* 18 deg/full step = 20 steps/rev.
+ * Half-step mode (40 steps/rev) -> 10 steps for 90 deg.
+ * Full-step mode (20 steps/rev) ->  5 steps for 90 deg.
  */
 #define STEPS_PER_REV       20
 #define HALF_STEP           1
 #define STEPPER_TRIGGER_CW  1       // 1 = CW, 0 = CCW
- 
-#define STEP_PERIOD_MS      100     // time between step pulses
-#define STEP_PULSE_WIDTH_MS 10      // high time of each step pulse
- 
+#define STEPPER_90_DEG_STEPS ((STEPS_PER_REV * (HALF_STEP ? 2 : 1)) / 4)
+
+#define STEP_PERIOD_MS      100
+#define STEP_PULSE_WIDTH_MS 10
+
 void stepper_init(void);
 void stepper_set_direction(uint8_t clockwise);
-void stepper_start(void);           // begin stepping (until stepper_stop)
-void stepper_stop(void);            // the pulse in progress finishes first
+void stepper_unlock(void);          // move to +90 deg
+void stepper_lock(void);            // return to 0 deg
+bool stepper_is_moving(void);       // true while current_pos != target_pos
 void stepper_poll(void);            // call often from the main loop
- 
+
 #endif /* __STEPPER_H */
- 
