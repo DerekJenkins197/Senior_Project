@@ -17,13 +17,19 @@
 #define STEPPER_TRIGGER_CW   1
 #define STEPPER_90_DEG_STEPS ((STEPS_PER_REV * (HALF_STEP ? 2 : 1) * GEAR_RATIO) / 4)
 
+#define STEPS_PER_OUTPUT_REV (STEPS_PER_REV * (HALF_STEP ? 2 : 1) * GEAR_RATIO)
+#define STEPPER_JOG_DEG      5       // one press of a jog button on the web page
+
 #define STEP_PERIOD_MS       5       // 200 Hz half-step (~1.75 s for 90 deg)
 #define STEP_PULSE_WIDTH_MS  1       // 1 ms high pulse (SAA1042 only needs >= 10 us)
 
 void stepper_init(void);
 void stepper_set_direction(uint8_t clockwise);
-void stepper_unlock(void);          // move to +90 deg
-void stepper_lock(void);            // return to 0 deg
+void stepper_unlock(void);          // move to +90 deg from the origin
+void stepper_lock(void);            // return to the origin
+bool stepper_zero(void);            // current position becomes the origin; false if unlocked or moving
+bool stepper_jog(int dir);          // +1 = 5 deg CW, -1 = 5 deg CCW; false if unlocked or moving
+int  stepper_angle_deg(void);       // degrees from the origin, positive = CW
 bool stepper_is_moving(void);       // true while current_pos != target_pos
 void stepper_poll(void);            // call often from the main loop
 

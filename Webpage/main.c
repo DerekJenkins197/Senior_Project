@@ -1,7 +1,8 @@
 // Raspberry Pi Pico W: Wi-Fi access point + DHCP server + web server + RFID-controlled stepper.
 //
 // Connect to the SSID below, then browse to http://192.168.4.1/
-// On the page you can change the 5 accepted RFID codes and see the last 20 reads.
+// On the page you can change the 5 accepted RFID codes, see the last 20 reads,
+// jog the motor 5 deg either way, and set its current position as the origin.
 // A valid tag turns the stepper +90 deg and starts a cooldown timer.
 // When the cooldown expires: if a valid tag is still present, the cooldown resets;
 // otherwise, the stepper returns -90 deg to the locked position.
@@ -110,8 +111,10 @@ int main(void) {
 
     while (true) {
         rfid_poll();        // UART bytes -> frames -> accept/reject + log
+        cyw43_arch_lwip_begin();    // the web server also moves the motor
         lock_poll();        // 90-deg unlock, cooldown timer, and re-lock logic
         stepper_poll();     // step pulses
+        cyw43_arch_lwip_end();
         store_poll();       // writes codes/log to flash shortly after they change
         sleep_ms(1);
     }
