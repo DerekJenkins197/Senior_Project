@@ -35,6 +35,7 @@ static const char PAGE[] =
 "<h1>Pico W RFID</h1>"
 "<h2>Motor</h2>"
 "<p>Angle from origin: <b id='angle'>?</b> (positive = clockwise)</p>"
+"<p>State: <b id='lock'>?</b> <button class='m' onclick=motor('toggle')>Lock/Unlock</button></p>"
 "<p><button class='m' onclick=motor('ccw')>5&deg; counterclockwise</button> "
 "<button class='m' onclick=motor('zero')>Zero</button> "
 "<button class='m' onclick=motor('cw')>5&deg; clockwise</button></p>"
@@ -55,6 +56,7 @@ static const char PAGE[] =
 "<button onclick=save('+i+')>Save</button></p>';}"
 "document.getElementById('codes').innerHTML=h;}"
 "document.getElementById('angle').innerHTML=s.angle+'&deg;';"
+"document.getElementById('lock').textContent=(s.unlocked?'Unlocked':'Locked')+(s.moving?' (moving)':'');"
 "var t='';"
 "for(var j=0;j<s.log.length;j++){var e=s.log[j];"
 "t+='<tr><td>'+(j+1)+'</td><td>'+e.tag+'</td><td class='+(e.ok?'ok':'no')+'>'"
@@ -129,7 +131,17 @@ static void handle_motor(struct tcp_pcb *pcb, const char *action)
 
     bool ok;
     const char *msg;
-    if (strcmp(action, "zero") == 0) {
+    if (strcmp(action, "toggle") == 0) {
+        // 90 deg CW from the origin to unlock, back to the origin to lock (reverses mid-move too)
+        if (stepper_is_unlocked()) {
+            stepper_lock();
+            msg = "Locking (90 degrees counterclockwise)";
+        } else {
+            stepper_unlock();
+            msg = "Unlocking (90 degrees clockwise)";
+        }
+        ok = true;
+    } else if (strcmp(action, "zero") == 0) {
         ok = stepper_zero();
         msg = "Origin saved";
     } else if (strcmp(action, "cw") == 0) {
@@ -158,8 +170,9 @@ static int build_json(char *buf, size_t n)
     int len = 0;
 #define APPEND(...) do { if (len < (int)n) len += snprintf(buf + len, n - (size_t)len, __VA_ARGS__); } while (0)
  
-    APPEND("{\"boot\":%lu,\"led\":%d,\"angle\":%d,\"codes\":[",
-           (unsigned long)d->boot_count, s_led_on ? 1 : 0, stepper_angle_deg());
+    APPEND("{\"boot\":%lu,\"led\":%d,\"angle\":%d,\"unlocked\":%d,\"moving\":%d,\"codes\":[",
+           (unsigned long)d->boot_count, s_led_on ? 1 : 0, stepper_angle_deg(),
+           stepper_is_unlocked() ? 1 : 0, stepper_is_moving() ? 1 : 0);
     for (int i = 0; i < STORE_NUM_CODES; i++) {
         APPEND("%s\"%s\"", i ? "," : "", d->codes[i]);
     }

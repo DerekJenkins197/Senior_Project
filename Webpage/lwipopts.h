@@ -18,7 +18,7 @@
 #define LWIP_RAW                    1
 #define LWIP_UDP                    1
 #define LWIP_TCP                    1
-#define LWIP_DHCP                   0   /* we ARE the DHCP server */
+#define LWIP_DHCP                   1   /* client is never started, but without this lwIP drops packets from 0.0.0.0, i.e. every DHCP request to our server */
 #define LWIP_DNS                    0
 #define LWIP_IPV6                   0
 

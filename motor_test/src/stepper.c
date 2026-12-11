@@ -188,6 +188,7 @@ void stepper_task(void *params)
 {
     (void)params;
     TickType_t next_turn = xTaskGetTickCount();
+    bool turn_cw = AUTO_TURN_CW;
     move_t m;
 
     while (1) {
@@ -200,9 +201,12 @@ void stepper_task(void *params)
         if (xQueueReceive(move_queue, &m, wait) == pdTRUE) {
             run_move(&m);
         } else if (auto_turn) {
-            m.pulses = AUTO_TURN_CW ? AUTO_TURN_PULSES : -AUTO_TURN_PULSES;
+            m.pulses = turn_cw ? AUTO_TURN_PULSES : -AUTO_TURN_PULSES;
             m.gen = cmd_gen;
             run_move(&m);
+            if (AUTO_TURN_ALTERNATE) {
+                turn_cw = !turn_cw;
+            }
             next_turn += pdMS_TO_TICKS(AUTO_TURN_PERIOD_MS);
             // A slow step period can make a turn outlast the interval: start the next one right away
             if ((int32_t)(xTaskGetTickCount() - next_turn) > 0) {

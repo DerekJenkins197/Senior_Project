@@ -1,142 +1,287 @@
-// Minimal DHCP server for lwIP (NO_SYS, raw UDP API).
-// Handles DISCOVER -> OFFER and REQUEST -> ACK, /24 network.
+// DHCP server for the Pico W access point (lwIP raw UDP API), taken from wifi_motor.
+// Handles DISCOVER -> OFFER, REQUEST -> ACK/NAK, and RELEASE. Leases .16 to .23 on the AP subnet.
 
-#include <string.h>
+#include <stddef.h>
+#include <stdio.h>
 #include <stdint.h>
-#include "lwip/udp.h"
-#include "lwip/pbuf.h"
+#include <string.h>
+
+#include "pico/time.h"
+#include "lwip/ip.h"
 #include "lwip/netif.h"
+#include "lwip/udp.h"
+
 #include "dhcp_server.h"
 
-#define DHCPS_PORT       67
-#define DHCPC_PORT       68
-#define POOL_START       16
-#define POOL_SIZE        8
-#define LEASE_SECONDS    86400
+#define DHCP_SERVER_PORT    67
+#define DHCP_CLIENT_PORT    68
+#define DHCP_FIRST_HOST     16
+#define DHCP_MAX_LEASES     8
+#define DHCP_LEASE_SECS     (24 * 60 * 60)
+#define DHCP_OFFER_HOLD_MS  30000
 
-#define DHCP_DISCOVER    1
-#define DHCP_OFFER       2
-#define DHCP_REQUEST     3
-#define DHCP_ACK         5
+enum {
+    DHCPDISCOVER = 1,
+    DHCPOFFER    = 2,
+    DHCPREQUEST  = 3,
+    DHCPACK      = 5,
+    DHCPNAK      = 6,
+    DHCPRELEASE  = 7,
+};
 
-#define OPT_SUBNET       1
-#define OPT_ROUTER       3
-#define OPT_DNS          6
-#define OPT_LEASE_TIME   51
-#define OPT_MSG_TYPE     53
-#define OPT_SERVER_ID    54
-#define OPT_END          255
+enum {
+    OPT_PAD          = 0,
+    OPT_SUBNET_MASK  = 1,
+    OPT_ROUTER       = 3,
+    OPT_DNS          = 6,
+    OPT_REQUESTED_IP = 50,
+    OPT_LEASE_TIME   = 51,
+    OPT_MSG_TYPE     = 53,
+    OPT_SERVER_ID    = 54,
+    OPT_END          = 255,
+};
 
 typedef struct __attribute__((packed)) {
-    uint8_t  op, htype, hlen, hops;
+    uint8_t  op;
+    uint8_t  htype;
+    uint8_t  hlen;
+    uint8_t  hops;
     uint32_t xid;
-    uint16_t secs, flags;
-    uint8_t  ciaddr[4], yiaddr[4], siaddr[4], giaddr[4];
+    uint16_t secs;
+    uint16_t flags;
+    uint8_t  ciaddr[4];
+    uint8_t  yiaddr[4];
+    uint8_t  siaddr[4];
+    uint8_t  giaddr[4];
     uint8_t  chaddr[16];
     uint8_t  sname[64];
     uint8_t  file[128];
-    uint8_t  magic[4];
-    uint8_t  options[308];
+    uint8_t  options[312];  // starts with the 4-byte magic cookie
 } dhcp_msg_t;
 
-#define DHCP_FIXED_LEN   (sizeof(dhcp_msg_t) - sizeof(((dhcp_msg_t *)0)->options))
+typedef struct {
+    bool     used;
+    uint8_t  mac[6];
+    uint32_t expiry_ms;
+} lease_t;
 
-static struct udp_pcb *s_pcb;
-static struct netif   *s_netif;
-static uint8_t s_lease_mac[POOL_SIZE][6];
-static bool    s_lease_used[POOL_SIZE];
+static const uint8_t magic_cookie[4] = {99, 130, 83, 99};
 
-static int lease_for_mac(const uint8_t *mac) {
-    int free_slot = -1;
-    for (int i = 0; i < POOL_SIZE; i++) {
-        if (s_lease_used[i] && memcmp(s_lease_mac[i], mac, 6) == 0) return i;
-        if (!s_lease_used[i] && free_slot < 0) free_slot = i;
+static struct udp_pcb *dhcp_pcb;
+static ip4_addr_t server_ip;
+static ip4_addr_t netmask;
+static lease_t leases[DHCP_MAX_LEASES];
+
+// lwIP callbacks run in an interrupt here, so replies are queued and printed from the main loop.
+#define LOG_LEN 8
+typedef struct { uint8_t type, mac[6], ip[4]; } log_entry_t;
+static log_entry_t log_q[LOG_LEN];
+static volatile uint8_t log_head, log_tail;
+
+static void log_reply(uint8_t type, const uint8_t *mac, const uint8_t *ip) {
+    uint8_t next = (uint8_t)((log_head + 1) % LOG_LEN);
+    if (next == log_tail) return;               // full: drop
+    log_q[log_head].type = type;
+    memcpy(log_q[log_head].mac, mac, 6);
+    memcpy(log_q[log_head].ip, ip, 4);
+    log_head = next;
+}
+
+void dhcp_server_poll(void) {
+    while (log_tail != log_head) {
+        const log_entry_t *e = &log_q[log_tail];
+        printf("DHCP: %s %02x:%02x:%02x:%02x:%02x:%02x -> %u.%u.%u.%u\n",
+               e->type == DHCPOFFER ? "OFFER" : e->type == DHCPACK ? "ACK" : "NAK",
+               e->mac[0], e->mac[1], e->mac[2], e->mac[3], e->mac[4], e->mac[5],
+               e->ip[0], e->ip[1], e->ip[2], e->ip[3]);
+        log_tail = (uint8_t)((log_tail + 1) % LOG_LEN);
     }
-    if (free_slot < 0) free_slot = 0;  // pool full: recycle the first slot
-    memcpy(s_lease_mac[free_slot], mac, 6);
-    s_lease_used[free_slot] = true;
-    return free_slot;
 }
 
-static uint8_t *add_opt(uint8_t *p, uint8_t code, uint8_t len, const void *data) {
-    *p++ = code;
-    *p++ = len;
-    memcpy(p, data, len);
-    return p + len;
+static uint32_t now_ms(void) {
+    return to_ms_since_boot(get_absolute_time());
 }
 
-static void dhcp_recv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
-                      const ip_addr_t *addr, u16_t port) {
-    (void)arg; (void)addr; (void)port;
-    dhcp_msg_t req;
+static uint32_t lease_addr(int slot) {
+    return (server_ip.addr & netmask.addr) | lwip_htonl(DHCP_FIRST_HOST + slot);
+}
 
-    if (p->tot_len < DHCP_FIXED_LEN + 4 || p->tot_len > sizeof(req)) {
-        pbuf_free(p);
+// Returns the slot already held by mac, or claims a free/expired one. -1 if the pool is full.
+static int lease_claim(const uint8_t *mac, uint32_t hold_ms) {
+    uint32_t now = now_ms();
+    int slot = -1;
+    for (int i = 0; i < DHCP_MAX_LEASES; i++) {
+        if (leases[i].used && memcmp(leases[i].mac, mac, 6) == 0) {
+            slot = i;
+            break;
+        }
+    }
+    for (int i = 0; slot < 0 && i < DHCP_MAX_LEASES; i++) {
+        if (!leases[i].used || (int32_t)(now - leases[i].expiry_ms) > 0) {
+            slot = i;
+        }
+    }
+    if (slot >= 0) {
+        leases[slot].used = true;
+        memcpy(leases[slot].mac, mac, 6);
+        leases[slot].expiry_ms = now + hold_ms;
+    }
+    return slot;
+}
+
+static void lease_release(const uint8_t *mac) {
+    for (int i = 0; i < DHCP_MAX_LEASES; i++) {
+        if (leases[i].used && memcmp(leases[i].mac, mac, 6) == 0) {
+            leases[i].used = false;
+        }
+    }
+}
+
+static const uint8_t *find_option(const dhcp_msg_t *msg, size_t options_len, uint8_t code) {
+    const uint8_t *opt = msg->options + sizeof(magic_cookie);
+    const uint8_t *end = msg->options + options_len;
+    while (opt < end && *opt != OPT_END) {
+        if (*opt == OPT_PAD) {
+            opt++;
+            continue;
+        }
+        if (opt + 2 > end || opt + 2 + opt[1] > end) {
+            break;
+        }
+        if (*opt == code) {
+            return opt;
+        }
+        opt += 2 + opt[1];
+    }
+    return NULL;
+}
+
+static uint8_t *put_option(uint8_t *opt, uint8_t code, uint8_t len, const void *data) {
+    *opt++ = code;
+    *opt++ = len;
+    memcpy(opt, data, len);
+    return opt + len;
+}
+
+static void send_reply(const dhcp_msg_t *req, uint8_t type, int slot, struct netif *netif) {
+    struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, sizeof(dhcp_msg_t), PBUF_RAM);
+    if (!p) {
         return;
     }
-    memset(&req, 0, sizeof(req));
-    pbuf_copy_partial(p, &req, p->tot_len, 0);
-    pbuf_free(p);
-
-    if (req.op != 1 || req.hlen != 6 ||
-        req.magic[0] != 99 || req.magic[1] != 130 ||
-        req.magic[2] != 83 || req.magic[3] != 99) return;
-
-    // Find message type option
-    uint8_t msg_type = 0;
-    for (uint8_t *o = req.options; o < req.options + sizeof(req.options) && *o != OPT_END; ) {
-        if (*o == 0) { o++; continue; }          // pad
-        if (o + 1 >= req.options + sizeof(req.options)) break;
-        uint8_t code = o[0], len = o[1];
-        if (code == OPT_MSG_TYPE && len == 1) msg_type = o[2];
-        o += 2 + len;
+    dhcp_msg_t *msg = p->payload;
+    memset(msg, 0, sizeof(*msg));
+    msg->op = 2;  // BOOTREPLY
+    msg->htype = 1;
+    msg->hlen = 6;
+    msg->xid = req->xid;
+    msg->flags = req->flags;
+    memcpy(msg->giaddr, req->giaddr, 4);
+    memcpy(msg->chaddr, req->chaddr, sizeof(msg->chaddr));
+    memcpy(msg->siaddr, &server_ip.addr, 4);
+    if (slot >= 0) {
+        uint32_t addr = lease_addr(slot);
+        memcpy(msg->yiaddr, &addr, 4);
     }
 
-    uint8_t reply_type;
-    if (msg_type == DHCP_DISCOVER)      reply_type = DHCP_OFFER;
-    else if (msg_type == DHCP_REQUEST)  reply_type = DHCP_ACK;
-    else return;
+    uint8_t *opt = msg->options;
+    memcpy(opt, magic_cookie, sizeof(magic_cookie));
+    opt += sizeof(magic_cookie);
+    opt = put_option(opt, OPT_MSG_TYPE, 1, &type);
+    opt = put_option(opt, OPT_SERVER_ID, 4, &server_ip.addr);
+    if (type != DHCPNAK) {
+        uint32_t lease_secs = lwip_htonl(DHCP_LEASE_SECS);
+        opt = put_option(opt, OPT_LEASE_TIME, 4, &lease_secs);
+        opt = put_option(opt, OPT_SUBNET_MASK, 4, &netmask.addr);
+        opt = put_option(opt, OPT_ROUTER, 4, &server_ip.addr);
+        opt = put_option(opt, OPT_DNS, 4, &server_ip.addr);
+    }
+    *opt++ = OPT_END;
 
-    uint8_t server_ip[4], mask[4];
-    memcpy(server_ip, netif_ip4_addr(s_netif), 4);
-    memcpy(mask, netif_ip4_netmask(s_netif), 4);
+    log_reply(type, req->chaddr, msg->yiaddr);
 
-    uint8_t client_ip[4];
-    memcpy(client_ip, server_ip, 4);
-    client_ip[3] = POOL_START + lease_for_mac(req.chaddr);
+    pbuf_realloc(p, (u16_t)(opt - (uint8_t *)msg));
+    udp_sendto_if(dhcp_pcb, p, IP_ADDR_BROADCAST, DHCP_CLIENT_PORT, netif);
+    pbuf_free(p);
+}
 
-    dhcp_msg_t rep;
-    memset(&rep, 0, sizeof(rep));
-    rep.op = 2; rep.htype = req.htype; rep.hlen = req.hlen;
-    rep.xid = req.xid; rep.flags = req.flags;
-    memcpy(rep.yiaddr, client_ip, 4);
-    memcpy(rep.siaddr, server_ip, 4);
-    memcpy(rep.chaddr, req.chaddr, 16);
-    rep.magic[0] = 99; rep.magic[1] = 130; rep.magic[2] = 83; rep.magic[3] = 99;
+static void dhcp_recv(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *src, u16_t port) {
+    (void)arg;
+    (void)pcb;
+    (void)src;
+    (void)port;
 
-    uint8_t *o = rep.options;
-    uint32_t lease_be = lwip_htonl(LEASE_SECONDS);
-    o = add_opt(o, OPT_MSG_TYPE, 1, &reply_type);
-    o = add_opt(o, OPT_SERVER_ID, 4, server_ip);
-    o = add_opt(o, OPT_LEASE_TIME, 4, &lease_be);
-    o = add_opt(o, OPT_SUBNET, 4, mask);
-    o = add_opt(o, OPT_ROUTER, 4, server_ip);
-    o = add_opt(o, OPT_DNS, 4, server_ip);
-    *o++ = OPT_END;
+    struct netif *netif = ip_current_input_netif();
+    dhcp_msg_t req;
+    memset(&req, 0, sizeof(req));
+    size_t len = pbuf_copy_partial(p, &req, sizeof(req), 0);
+    pbuf_free(p);
 
-    u16_t out_len = (u16_t)(o - (uint8_t *)&rep);
-    struct pbuf *q = pbuf_alloc(PBUF_TRANSPORT, out_len, PBUF_RAM);
-    if (!q) return;
-    pbuf_take(q, &rep, out_len);
-    udp_sendto_if(pcb, q, IP_ADDR_BROADCAST, DHCPC_PORT, s_netif);
-    pbuf_free(q);
+    size_t header_len = offsetof(dhcp_msg_t, options);
+    if (len < header_len + sizeof(magic_cookie) || req.op != 1 ||
+        memcmp(req.options, magic_cookie, sizeof(magic_cookie)) != 0) {
+        return;
+    }
+    size_t options_len = len - header_len;
+
+    const uint8_t *type = find_option(&req, options_len, OPT_MSG_TYPE);
+    if (!type || type[1] != 1) {
+        return;
+    }
+
+    switch (type[2]) {
+    case DHCPDISCOVER: {
+        int slot = lease_claim(req.chaddr, DHCP_OFFER_HOLD_MS);
+        if (slot >= 0) {
+            send_reply(&req, DHCPOFFER, slot, netif);
+        }
+        break;
+    }
+    case DHCPREQUEST: {
+        // A request naming a different server isn't meant for us.
+        const uint8_t *sid = find_option(&req, options_len, OPT_SERVER_ID);
+        if (sid && (sid[1] != 4 || memcmp(sid + 2, &server_ip.addr, 4) != 0)) {
+            return;
+        }
+        int slot = lease_claim(req.chaddr, DHCP_LEASE_SECS * 1000u);
+        if (slot < 0) {
+            send_reply(&req, DHCPNAK, -1, netif);
+            return;
+        }
+        uint32_t requested = 0;
+        const uint8_t *req_ip = find_option(&req, options_len, OPT_REQUESTED_IP);
+        if (req_ip && req_ip[1] == 4) {
+            memcpy(&requested, req_ip + 2, 4);
+        } else {
+            memcpy(&requested, req.ciaddr, 4);
+        }
+        if (requested != 0 && requested != lease_addr(slot)) {
+            send_reply(&req, DHCPNAK, -1, netif);
+        } else {
+            send_reply(&req, DHCPACK, slot, netif);
+        }
+        break;
+    }
+    case DHCPRELEASE:
+        lease_release(req.chaddr);
+        break;
+    default:
+        break;
+    }
 }
 
 void dhcp_server_start(struct netif *netif) {
-    s_netif = netif;
-    memset(s_lease_used, 0, sizeof(s_lease_used));
-    s_pcb = udp_new();
-    if (!s_pcb) return;
-    udp_bind(s_pcb, IP_ANY_TYPE, DHCPS_PORT);
-    udp_recv(s_pcb, dhcp_recv, NULL);
+    server_ip = *netif_ip4_addr(netif);
+    netmask = *netif_ip4_netmask(netif);
+    memset(leases, 0, sizeof(leases));
+
+    dhcp_pcb = udp_new();
+    if (!dhcp_pcb) {
+        return;
+    }
+    if (udp_bind(dhcp_pcb, IP_ANY_TYPE, DHCP_SERVER_PORT) != ERR_OK) {
+        udp_remove(dhcp_pcb);
+        dhcp_pcb = NULL;
+        return;
+    }
+    udp_recv(dhcp_pcb, dhcp_recv, NULL);
 }
