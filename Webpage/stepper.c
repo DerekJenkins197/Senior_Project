@@ -93,6 +93,11 @@ int stepper_angle_deg(void)
     return (int)div_round(s_current_pos * 360, STEPS_PER_OUTPUT_REV);
 }
 
+bool stepper_is_unlocked(void)
+{
+    return s_unlocked;
+}
+
 bool stepper_is_moving(void)
 {
     return (s_current_pos != s_target_pos) || s_clk_high;

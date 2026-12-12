@@ -116,6 +116,7 @@ int main(void) {
         stepper_poll();     // step pulses
         cyw43_arch_lwip_end();
         store_poll();       // writes codes/log to flash shortly after they change
+        dhcp_server_poll(); // prints DHCP OFFER/ACK/NAK lines
         sleep_ms(1);
     }
 }

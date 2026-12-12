@@ -31,7 +31,9 @@ static void print_help(void)
     printf("  r / R   run CW / CCW until s\n");
     printf("  s       stop (also turns auto-turn off)\n");
     printf("  a       toggle auto-turn (%d deg %s every %d ms)\n",
-           AUTO_TURN_DEGREES, AUTO_TURN_CW ? "CW" : "CCW", AUTO_TURN_PERIOD_MS);
+           AUTO_TURN_DEGREES,
+           AUTO_TURN_ALTERNATE ? (AUTO_TURN_CW ? "CW then CCW" : "CCW then CW") : (AUTO_TURN_CW ? "CW" : "CCW"),
+           AUTO_TURN_PERIOD_MS);
     printf("  p MS    step period in ms (%d-%d), smaller = faster\n", STEP_PERIOD_MS_MIN, STEP_PERIOD_MS_MAX);
     printf("  ?       this help + status\n");
     stepper_print_status();
@@ -155,7 +157,7 @@ int main(void)
     stdio_uart_init_full(CONSOLE_UART, CONSOLE_BAUD, CONSOLE_TX_PIN, -1);   // TX only
     printf("\nmotor_test starting, type ? for help\n");
 
-    stepper_init();         // GP21 pulses the SAA1042 clock, GP20 sets direction
+    stepper_init();         // GP22 pulses the SAA1042 clock, GP21 sets direction
 
     xTaskCreate(console_task, "console", CONSOLE_TASK_STACK, NULL,
                 CONSOLE_TASK_PRIORITY, NULL);

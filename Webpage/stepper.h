@@ -31,6 +31,7 @@ bool stepper_zero(void);            // current position becomes the origin; fals
 bool stepper_jog(int dir);          // +1 = 5 deg CW, -1 = 5 deg CCW; false if unlocked or moving
 int  stepper_angle_deg(void);       // degrees from the origin, positive = CW
 bool stepper_is_moving(void);       // true while current_pos != target_pos
+bool stepper_is_unlocked(void);     // true after stepper_unlock() until stepper_lock()
 void stepper_poll(void);            // call often from the main loop
 
 #endif /* __STEPPER_H */
